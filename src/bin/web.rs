@@ -1,22 +1,19 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+
 use axum::{
-    body::Body,
-    extract::Json,
+    extract::ConnectInfo,
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Router,
 };
-use serde::Deserialize;
-use tokio_util::io::ReaderStream;
 use tower_http::cors::CorsLayer;
-use uuid::Uuid;
 
-use yt_down::downloader;
+use yt_down::{api, ratelimit};
 
-#[derive(Deserialize)]
-struct DownloadRequest {
-    url: String,
-}
+static LIMITER: LazyLock<Arc<ratelimit::RateLimiter>> =
+    LazyLock::new(|| Arc::new(ratelimit::RateLimiter::from_env()));
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../../static/index.html"))
@@ -26,134 +23,31 @@ async fn health() -> &'static str {
     "ok"
 }
 
-async fn download(Json(payload): Json<DownloadRequest>) -> Response {
-    let url = payload.url.trim().to_string();
-
-    if url.is_empty() {
-        return (StatusCode::BAD_REQUEST, "Missing URL").into_response();
-    }
-
-    if !url.contains("youtube.com") && !url.contains("youtu.be") {
-        return (StatusCode::BAD_REQUEST, "Invalid YouTube URL").into_response();
-    }
-
-    let download_id = Uuid::new_v4().to_string();
-    let download_dir = format!("/tmp/yt_down_{}", download_id);
-    std::fs::create_dir_all(&download_dir).unwrap_or_default();
-
-    let output_template = format!("{}/%(title)s.%(ext)s", download_dir);
-
-    let result = tokio::task::spawn_blocking(move || {
-        let args = downloader::build_ytdlp_args(&url, &output_template);
-
-        let output = std::process::Command::new("yt-dlp").args(&args).output();
-
-        match output {
-            Ok(output) => {
-                if output.status.success() {
-                    if let Ok(entries) = std::fs::read_dir(&download_dir) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.extension().is_some_and(|ext| ext == "mp3") {
-                                let filename = path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string();
-                                let file_size = std::fs::metadata(&path)
-                                    .map(|m| m.len())
-                                    .unwrap_or(0);
-                                let file_path = path.to_string_lossy().into_owned();
-                                return Ok((filename, file_path, file_size, download_dir));
-                            }
-                        }
-                    }
-                    let _ = std::fs::remove_dir_all(&download_dir);
-                    Err("Download completed but MP3 file not found".to_string())
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                    let _ = std::fs::remove_dir_all(&download_dir);
-                    Err(format!("yt-dlp failed: {}", stderr))
-                }
-            }
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&download_dir);
-                Err(format!("Failed to run yt-dlp: {}", e))
-            }
-        }
-    })
-    .await;
-
-    match result {
-        Ok(Ok((filename, file_path, file_size, download_dir))) => {
-            match tokio::fs::File::open(&file_path).await {
-                Ok(file) => {
-                    // On Linux, unlinking after open keeps the data readable until the fd closes
-                    let _ = tokio::fs::remove_dir_all(&download_dir).await;
-
-                    let mut headers = HeaderMap::new();
-                    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
-
-                    // Build an ASCII-safe fallback filename by replacing non-ASCII chars
-                    let ascii_filename: String = filename
-                        .chars()
-                        .map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' })
-                        .collect();
-                    let ascii_filename = if ascii_filename.is_empty() || ascii_filename == ".mp3" {
-                        "download.mp3".to_string()
-                    } else {
-                        ascii_filename
-                    };
-
-                    // RFC 5987 percent-encode the original filename for filename*
-                    let encoded_filename: String = filename
-                        .as_bytes()
-                        .iter()
-                        .map(|&b| {
-                            if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
-                                String::from(b as char)
-                            } else {
-                                format!("%{:02X}", b)
-                            }
-                        })
-                        .collect();
-
-                    // Use both filename (ASCII fallback) and filename* (UTF-8 encoded original)
-                    let disposition = format!(
-                        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-                        ascii_filename, encoded_filename
-                    );
-                    headers.insert(
-                        header::CONTENT_DISPOSITION,
-                        HeaderValue::from_str(&disposition).unwrap_or(
-                            HeaderValue::from_static("attachment; filename=\"download.mp3\""),
-                        ),
-                    );
-                    if file_size > 0 {
-                        headers.insert(
-                            header::CONTENT_LENGTH,
-                            HeaderValue::from_str(&file_size.to_string())
-                                .unwrap_or(HeaderValue::from_static("0")),
-                        );
-                    }
-
-                    let body = Body::from_stream(ReaderStream::new(file));
-                    (StatusCode::OK, headers, body).into_response()
-                }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to open file: {}", e),
-                )
-                    .into_response(),
-            }
-        }
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Task error: {}", e),
+/// Unauthenticated endpoint kept for the bundled browser UI. Rate limited per client
+/// IP because it spends the server's YouTube cookies; `/api/v1` is gated by API key.
+async fn download(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    payload: Result<axum::extract::Json<api::UrlRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(wait) = LIMITER.check(ratelimit::client_ip(&headers, peer)) {
+        let secs = wait.as_secs().max(1);
+        let mut res = api::ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!(
+                "Limit of {} downloads per hour reached. Try again in {} min.",
+                LIMITER.limit(),
+                secs.div_ceil(60)
+            ),
         )
-            .into_response(),
+        .into_response();
+        if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+            res.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return res;
     }
+    api::download(payload).await.into_response()
 }
 
 #[tokio::main]
@@ -162,13 +56,29 @@ async fn main() {
     let addr = format!("0.0.0.0:{}", port);
 
     println!("🎵 yt_down web server starting on http://{}", addr);
+    if api::api_key_is_configured() {
+        println!("🔐 /api/v1 requires an API key");
+    } else {
+        println!("⚠️  API_KEY is not set — /api/v1 is open to anyone who can reach this server");
+    }
+
+    match LIMITER.limit() {
+        0 => println!("⚠️  RATE_LIMIT_PER_HOUR=0 — public /download is unlimited"),
+        n => println!("⏱️  Public /download limited to {} per hour per IP", n),
+    }
 
     let app = Router::new()
         .route("/", get(index))
         .route("/health", get(health))
         .route("/download", post(download))
+        .nest("/api/v1", api::router())
         .layer(CorsLayer::permissive());
 
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .unwrap();
 }
