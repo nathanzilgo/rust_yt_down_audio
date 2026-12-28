@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>yt_down — YouTube to MP3</title>
+    <title>yt_down — YouTube to MP3 or WAV</title>
     <meta name="description"
-        content="Download YouTube videos as MP3 audio files instantly. Paste a link, click download.">
+        content="Download YouTube videos as MP3 or WAV audio files. Paste a link, click download.">
     <link rel="icon"
         href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎵</text></svg>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -256,6 +256,82 @@
 
         input[type="text"]:focus~.input-icon {
             opacity: 1;
+        }
+
+        /* Format and quality */
+        .options {
+            display: grid;
+            grid-template-columns: 2fr 3fr;
+            gap: 16px;
+            border: none;
+            margin-bottom: 20px;
+        }
+
+        .options:disabled {
+            opacity: 0.6;
+        }
+
+        .format-toggle {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 4px;
+            height: 48px;
+            padding: 4px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+        }
+
+        .format-toggle label {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0;
+            border-radius: 8px;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .format-toggle input {
+            position: absolute;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .format-toggle input:checked+label {
+            background: var(--accent);
+            color: white;
+        }
+
+        .format-toggle input:focus-visible+label {
+            box-shadow: 0 0 0 3px var(--accent-glow);
+        }
+
+        #quality {
+            width: 100%;
+            height: 48px;
+            padding: 0 12px;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            font-family: 'Inter', sans-serif;
+            font-size: 15px;
+            color: var(--text-primary);
+            color-scheme: dark;
+            outline: none;
+            cursor: pointer;
+        }
+
+        #quality:focus {
+            border-color: var(--border-focus);
+            box-shadow: 0 0 0 3px var(--accent-glow);
+        }
+
+        .options-hint {
+            grid-column: 1 / -1;
+            font-size: 13px;
+            color: var(--text-secondary);
         }
 
         /* Download Button */
@@ -545,7 +621,7 @@
                 <div class="logo-icon">🎵</div>
                 <span class="logo-text">yt_down</span>
             </div>
-            <p class="subtitle">Paste a YouTube link, download the audio as MP3</p>
+            <p class="subtitle">Paste a YouTube link, download the audio as MP3 or WAV</p>
         </header>
 
         <main class="card" id="download-card">
@@ -558,9 +634,26 @@
                 </div>
             </div>
 
+            <fieldset class="options" id="options">
+                <div role="radiogroup" aria-labelledby="format-label">
+                    <label id="format-label">Format</label>
+                    <div class="format-toggle">
+                        <input type="radio" name="format" id="format-mp3" value="mp3" checked>
+                        <label for="format-mp3">MP3</label>
+                        <input type="radio" name="format" id="format-wav" value="wav">
+                        <label for="format-wav">WAV</label>
+                    </div>
+                </div>
+                <div>
+                    <label for="quality">Quality</label>
+                    <select id="quality"></select>
+                </div>
+                <p class="options-hint" id="wav-hint" hidden>WAV files are large, so videos can be up to 15 minutes.</p>
+            </fieldset>
+
             <button class="btn-download" id="download-btn" onclick="handleDownload()">
                 <span class="btn-icon">⬇</span>
-                <span class="btn-text">Download MP3</span>
+                <span class="btn-text">Download</span>
                 <div class="spinner"></div>
             </button>
 
@@ -603,6 +696,36 @@
         const progressPercent = document.getElementById('progress-percent');
         const progressStatus = document.getElementById('progress-status');
 
+        const options = document.getElementById('options');
+        const qualitySelect = document.getElementById('quality');
+        const wavHint = document.getElementById('wav-hint');
+
+        // Values are sent to the server as they are, so they must be ones it accepts
+        const QUALITIES = {
+            mp3: [320, 256, 192, 128].map((bitrate) => ({ label: `${bitrate} kbps`, bitrate })),
+            wav: [
+                { label: '16-bit 44.1 kHz', bit_depth: 16, sample_rate: 44100 },
+                { label: '16-bit 48 kHz', bit_depth: 16, sample_rate: 48000 },
+                { label: '24-bit 44.1 kHz', bit_depth: 24, sample_rate: 44100 },
+                { label: '24-bit 48 kHz', bit_depth: 24, sample_rate: 48000 },
+            ],
+        };
+
+        function selectedFormat() {
+            return document.querySelector('input[name="format"]:checked').value;
+        }
+
+        function showQualities() {
+            const format = selectedFormat();
+            qualitySelect.replaceChildren(...QUALITIES[format].map(({ label }, i) => new Option(label, i)));
+            wavHint.hidden = format !== 'wav';
+        }
+
+        options.addEventListener('change', (e) => {
+            if (e.target.name === 'format') showQualities();
+        });
+        showQualities();
+
         // Allow pressing Enter to submit
         urlInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') handleDownload();
@@ -631,10 +754,12 @@
                 downloadBtn.classList.add('loading');
                 downloadBtn.disabled = true;
                 urlInput.disabled = true;
+                options.disabled = true;
             } else {
                 downloadBtn.classList.remove('loading');
                 downloadBtn.disabled = false;
                 urlInput.disabled = false;
+                options.disabled = false;
             }
         }
 
@@ -652,16 +777,17 @@
         }
 
         function updateProgress(loaded, total) {
-            progressBar.classList.remove('indeterminate');
-            const percent = total > 0 ? Math.round((loaded / total) * 100) : 0;
-            progressBar.style.width = percent + '%';
-            progressPercent.textContent = percent + '%';
-
             const loadedMB = (loaded / 1024 / 1024).toFixed(1);
             if (total > 0) {
+                const percent = Math.round((loaded / total) * 100);
+                progressBar.classList.remove('indeterminate');
+                progressBar.style.width = percent + '%';
+                progressPercent.textContent = percent + '%';
                 const totalMB = (total / 1024 / 1024).toFixed(1);
                 progressStatus.textContent = `Downloading... ${loadedMB} MB / ${totalMB} MB`;
             } else {
+                // Large files come without a total size, so the bar stays indeterminate
+                progressPercent.textContent = '';
                 progressStatus.textContent = `Downloading... ${loadedMB} MB`;
             }
         }
@@ -681,6 +807,9 @@
                 return;
             }
 
+            const format = selectedFormat();
+            const { label, ...quality } = QUALITIES[format][qualitySelect.value];
+
             hideStatus();
             hideProgress();
             setLoading(true);
@@ -689,7 +818,7 @@
                 const response = await fetch('/download', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url }),
+                    body: JSON.stringify({ url, format, ...quality }),
                 });
 
                 if (!response.ok) {
@@ -707,7 +836,7 @@
 
                 // Get filename from Content-Disposition header
                 const disposition = response.headers.get('Content-Disposition');
-                let filename = 'download.mp3';
+                let filename = `download.${format}`;
                 if (disposition) {
                     // Prefer filename* (RFC 5987 UTF-8 encoded) over plain filename
                     const starMatch = disposition.match(/filename\*\s*=\s*UTF-8''(.+?)(?:;|$)/i);

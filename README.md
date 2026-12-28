@@ -7,7 +7,7 @@ Rust here is solely for learning purposes!
 ## Features
 
 - Downloads YouTube videos as MP3 audio
-- Desktop app with MP3 or WAV output and a choice of audio quality
+- Desktop app and web page with MP3 or WAV output and a choice of audio quality
 - Supports browser cookies for bot detection bypass
 - Docker support for easy reproducibility
 - Cross-platform (Windows, Linux, macOS)
@@ -224,9 +224,25 @@ Request body:
 { "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }
 ```
 
-Responds with the MP3 bytes (`Content-Type: audio/mpeg`), the title in
+Optional fields pick the format and quality. Without them the result is an MP3 with a
+variable bitrate.
+
+| Field | Applies to | Values |
+| --- | --- | --- |
+| `format` | | `mp3` (default) or `wav` |
+| `bitrate` | MP3 | `128`, `192`, `256` or `320` (kbps) |
+| `bit_depth` | WAV | `16` (default) or `24` |
+| `sample_rate` | WAV | `44100` (default) or `48000` (Hz) |
+
+```json
+{ "url": "https://youtu.be/dQw4w9WgXcQ", "format": "wav", "bit_depth": 24, "sample_rate": 48000 }
+```
+
+WAV is limited to videos of 15 minutes, because the server keeps the file in memory.
+
+Responds with the audio bytes (`Content-Type: audio/mpeg` or `audio/wav`), the title in
 `Content-Disposition` (ASCII fallback plus RFC 5987 `filename*`), and `Content-Length`
-when known. The request blocks until the conversion finishes, so give the client a
+for files up to 32 MiB. The request blocks until the conversion finishes, so give the client a
 generous timeout — Cloud Run is configured with a 600s request timeout.
 
 ### Errors
@@ -243,10 +259,12 @@ All failures return JSON with a stable machine-readable `error` code:
 | `invalid_url` | 400 | Not a YouTube host |
 | `invalid_body` | 400 | Request body is not valid JSON, or `url` is missing |
 | `invalid_query` | 400 | Query string is missing `url` |
+| `invalid_format` | 400 | Format or quality is not one of the offered values |
+| `video_too_long` | 400 | WAV requested for a video over 15 minutes |
 | `unauthorized` | 401 | Missing or wrong API key |
 | `metadata_failed` | 502 | yt-dlp could not read the video |
 | `download_failed` | 502 | yt-dlp could not download the video |
-| `file_missing` | 500 | Download succeeded but produced no MP3 |
+| `file_missing` | 500 | Download succeeded but produced no audio file |
 | `ytdlp_unavailable` | 500 | yt-dlp is not installed or not runnable |
 
 ### Rate limiting (public `/download`)

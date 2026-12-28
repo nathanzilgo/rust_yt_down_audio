@@ -66,7 +66,29 @@ pub enum AudioFormat {
     Wav { bits: u32, sample_rate: u32 },
 }
 
+/// Qualities offered by the desktop app, the web page and the API.
+pub const MP3_OPTIONS: [AudioFormat; 4] = [
+    AudioFormat::Mp3 { kbps: Some(320) },
+    AudioFormat::Mp3 { kbps: Some(256) },
+    AudioFormat::Mp3 { kbps: Some(192) },
+    AudioFormat::Mp3 { kbps: Some(128) },
+];
+
+pub const WAV_OPTIONS: [AudioFormat; 4] = [
+    AudioFormat::Wav { bits: 16, sample_rate: 44100 },
+    AudioFormat::Wav { bits: 16, sample_rate: 48000 },
+    AudioFormat::Wav { bits: 24, sample_rate: 44100 },
+    AudioFormat::Wav { bits: 24, sample_rate: 48000 },
+];
+
 impl AudioFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp3 { .. } => "mp3",
+            Self::Wav { .. } => "wav",
+        }
+    }
+
     fn args(self) -> Vec<String> {
         match self {
             Self::Mp3 { kbps } => {

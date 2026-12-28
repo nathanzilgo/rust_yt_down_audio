@@ -8,21 +8,7 @@ use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui;
 use yt_down::api::condense_stderr;
-use yt_down::downloader::{build_ytdlp_args, AudioFormat};
-
-const MP3_OPTIONS: [AudioFormat; 4] = [
-    AudioFormat::Mp3 { kbps: Some(320) },
-    AudioFormat::Mp3 { kbps: Some(256) },
-    AudioFormat::Mp3 { kbps: Some(192) },
-    AudioFormat::Mp3 { kbps: Some(128) },
-];
-
-const WAV_OPTIONS: [AudioFormat; 4] = [
-    AudioFormat::Wav { bits: 16, sample_rate: 44100 },
-    AudioFormat::Wav { bits: 16, sample_rate: 48000 },
-    AudioFormat::Wav { bits: 24, sample_rate: 44100 },
-    AudioFormat::Wav { bits: 24, sample_rate: 48000 },
-];
+use yt_down::downloader::{build_ytdlp_args, AudioFormat, MP3_OPTIONS, WAV_OPTIONS};
 
 fn label(format: AudioFormat) -> String {
     match format {

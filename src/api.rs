@@ -17,7 +17,17 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::downloader;
+use crate::downloader::{self, AudioFormat, MP3_OPTIONS, WAV_OPTIONS};
+
+/// Files sit in memory on Cloud Run, and a longer WAV would exhaust the instance.
+const WAV_MAX_SECONDS: u32 = 15 * 60;
+
+/// Cloud Run rejects larger responses unless they are chunked, i.e. sent without a
+/// `Content-Length`.
+const MAX_SIZED_RESPONSE: u64 = 32 * 1024 * 1024;
+
+/// yt-dlp's exit code when `--break-match-filters` rejects the video.
+const YTDLP_REJECTED: i32 = 101;
 
 /// Shared secret required on `/api/v1` requests. When unset the API is open,
 /// which is only intended for local development.
@@ -77,6 +87,39 @@ impl IntoResponse for ApiError {
 #[derive(Deserialize)]
 pub struct UrlRequest {
     pub url: String,
+    /// "mp3" (default) or "wav".
+    format: Option<String>,
+    /// MP3 only, in kbps. Left out, yt-dlp picks a variable bitrate.
+    bitrate: Option<u32>,
+    /// WAV only, 16 by default.
+    bit_depth: Option<u32>,
+    /// WAV only, in Hz, 44100 by default.
+    sample_rate: Option<u32>,
+}
+
+impl UrlRequest {
+    fn audio_format(&self) -> Result<AudioFormat, ApiError> {
+        let format = match self.format.as_deref().unwrap_or("mp3") {
+            "mp3" => AudioFormat::Mp3 { kbps: self.bitrate },
+            "wav" => AudioFormat::Wav {
+                bits: self.bit_depth.unwrap_or(16),
+                sample_rate: self.sample_rate.unwrap_or(44100),
+            },
+            _ => return Err(ApiError::bad_request("invalid_format", "Format must be mp3 or wav")),
+        };
+
+        if format == (AudioFormat::Mp3 { kbps: None })
+            || MP3_OPTIONS.contains(&format)
+            || WAV_OPTIONS.contains(&format)
+        {
+            Ok(format)
+        } else {
+            Err(ApiError::bad_request(
+                "invalid_format",
+                "MP3 bitrate must be 128, 192, 256 or 320; WAV must be 16 or 24-bit at 44100 or 48000 Hz",
+            ))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -225,7 +268,7 @@ async fn info(params: Result<Query<UrlQuery>, QueryRejection>) -> Result<Json<Vi
     }))
 }
 
-/// Download the audio track and stream the resulting MP3 back to the caller.
+/// Download the audio track and stream the resulting file back to the caller.
 pub async fn download(
     payload: Result<Json<UrlRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -233,6 +276,7 @@ pub async fn download(
         ApiError::bad_request("invalid_body", format!("Invalid JSON body: {}", e.body_text()))
     })?;
     let url = validate_youtube_url(&payload.url)?;
+    let format = payload.audio_format()?;
 
     let download_dir = format!("/tmp/yt_down_{}", Uuid::new_v4());
     std::fs::create_dir_all(&download_dir)
@@ -242,13 +286,25 @@ pub async fn download(
     let work_dir = download_dir.clone();
 
     let found = tokio::task::spawn_blocking(move || -> Result<(String, String, u64), ApiError> {
-        let args = downloader::build_ytdlp_args(&url, &output_template, downloader::AudioFormat::Mp3 { kbps: None });
-        let output = std::process::Command::new("yt-dlp")
-            .args(&args)
+        let mut command = std::process::Command::new("yt-dlp");
+        command
+            .arg("--no-playlist")
+            .args(downloader::build_ytdlp_args(&url, &output_template, format));
+        if matches!(format, AudioFormat::Wav { .. }) {
+            command.args(["--break-match-filters", &format!("duration<=?{}", WAV_MAX_SECONDS)]);
+        }
+        let output = command
             .output()
             .map_err(|e| {
                 ApiError::internal("ytdlp_unavailable", format!("Failed to run yt-dlp: {}", e))
             })?;
+
+        if output.status.code() == Some(YTDLP_REJECTED) {
+            return Err(ApiError::bad_request(
+                "video_too_long",
+                format!("WAV is limited to videos of {} minutes. Try MP3.", WAV_MAX_SECONDS / 60),
+            ));
+        }
 
         if !output.status.success() {
             return Err(ApiError::new(
@@ -263,7 +319,7 @@ pub async fn download(
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "mp3") {
+            if path.extension().is_some_and(|ext| ext == format.extension()) {
                 let filename = path
                     .file_name()
                     .unwrap_or_default()
@@ -276,7 +332,7 @@ pub async fn download(
 
         Err(ApiError::internal(
             "file_missing",
-            "Download completed but no MP3 file was produced",
+            "Download completed but no audio file was produced",
         ))
     })
     .await
@@ -301,15 +357,19 @@ pub async fn download(
     // On Linux, unlinking after open keeps the data readable until the fd closes
     let _ = tokio::fs::remove_dir_all(&download_dir).await;
 
+    let content_type = match format {
+        AudioFormat::Mp3 { .. } => "audio/mpeg",
+        AudioFormat::Wav { .. } => "audio/wav",
+    };
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&content_disposition(&filename)).unwrap_or(
-            HeaderValue::from_static("attachment; filename=\"download.mp3\""),
+            HeaderValue::from_static("attachment"),
         ),
     );
-    if file_size > 0 {
+    if file_size > 0 && file_size <= MAX_SIZED_RESPONSE {
         if let Ok(value) = HeaderValue::from_str(&file_size.to_string()) {
             headers.insert(header::CONTENT_LENGTH, value);
         }
@@ -332,12 +392,6 @@ fn content_disposition(filename: &str) -> String {
             }
         })
         .collect();
-    let ascii = if ascii.is_empty() || ascii == ".mp3" {
-        "download.mp3".to_string()
-    } else {
-        ascii
-    };
-
     let encoded: String = filename
         .as_bytes()
         .iter()
@@ -400,6 +454,40 @@ mod tests {
             "https://evil.com/?next=https://youtube.com",
         ] {
             assert!(validate_youtube_url(url).is_err(), "accepted {}", url);
+        }
+    }
+
+    fn requested_format(body: &str) -> Result<AudioFormat, &'static str> {
+        let request: UrlRequest = serde_json::from_str(body).unwrap();
+        request.audio_format().map_err(|e| e.code)
+    }
+
+    #[test]
+    fn format_defaults_keep_old_clients_working() {
+        assert_eq!(requested_format(r#"{"url":"x"}"#), Ok(AudioFormat::Mp3 { kbps: None }));
+        assert_eq!(
+            requested_format(r#"{"url":"x","format":"wav"}"#),
+            Ok(AudioFormat::Wav { bits: 16, sample_rate: 44100 })
+        );
+    }
+
+    #[test]
+    fn accepts_only_offered_qualities() {
+        assert_eq!(
+            requested_format(r#"{"url":"x","format":"mp3","bitrate":320}"#),
+            Ok(AudioFormat::Mp3 { kbps: Some(320) })
+        );
+        assert_eq!(
+            requested_format(r#"{"url":"x","format":"wav","bit_depth":24,"sample_rate":48000}"#),
+            Ok(AudioFormat::Wav { bits: 24, sample_rate: 48000 })
+        );
+        for body in [
+            r#"{"url":"x","format":"flac"}"#,
+            r#"{"url":"x","bitrate":999}"#,
+            r#"{"url":"x","format":"wav","bit_depth":32}"#,
+            r#"{"url":"x","format":"wav","sample_rate":192000}"#,
+        ] {
+            assert_eq!(requested_format(body), Err("invalid_format"), "{}", body);
         }
     }
 
