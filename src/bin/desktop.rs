@@ -272,6 +272,13 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    // Apps opened from Finder don't get the shell's PATH, so Homebrew tools aren't found.
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("/opt/homebrew/bin:/usr/local/bin:{path}"));
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([520.0, 300.0])

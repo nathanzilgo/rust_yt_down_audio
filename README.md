@@ -34,6 +34,17 @@ brew install yt-dlp ffmpeg
 
 ## Installation
 
+### Desktop app
+
+| System | Download |
+| --- | --- |
+| Windows | [yt_down-windows-setup.exe](https://github.com/nathanzilgo/rust_yt_down_audio/releases/latest/download/yt_down-windows-setup.exe) |
+| macOS | [yt_down-macos.dmg](https://github.com/nathanzilgo/rust_yt_down_audio/releases/latest/download/yt_down-macos.dmg) |
+
+Neither is code signed, so the first launch shows a warning. The
+[release notes](installer/release-notes.md) say how to get past it and how to install yt-dlp,
+ffmpeg and deno. To publish a new version, push a `desktop-v<version>` tag.
+
 ### From Source
 
 ```bash
