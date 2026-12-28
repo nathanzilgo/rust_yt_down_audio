@@ -190,6 +190,11 @@ pub fn condense_stderr(stderr: &[u8]) -> String {
     line.chars().take(500).collect()
 }
 
+/// Clients only get one line, but the cause is often in the warnings before it.
+fn log_stderr(stderr: &[u8]) {
+    eprintln!("yt-dlp failed:\n{}", String::from_utf8_lossy(stderr).trim());
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -248,6 +253,7 @@ async fn info(params: Result<Query<UrlQuery>, QueryRejection>) -> Result<Json<Vi
     .map_err(|e| ApiError::internal("ytdlp_unavailable", format!("Failed to run yt-dlp: {}", e)))?;
 
     if !output.status.success() {
+        log_stderr(&output.stderr);
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "metadata_failed",
@@ -309,6 +315,7 @@ pub async fn download(
         }
 
         if !output.status.success() {
+            log_stderr(&output.stderr);
             return Err(ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 "download_failed",
