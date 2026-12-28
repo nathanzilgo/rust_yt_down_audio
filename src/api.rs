@@ -292,6 +292,8 @@ pub async fn download(
             .args(downloader::build_ytdlp_args(&url, &output_template, format));
         if matches!(format, AudioFormat::Wav { .. }) {
             command.args(["--break-match-filters", &format!("duration<=?{}", WAV_MAX_SECONDS)]);
+            // Surround tracks would make the file three times larger.
+            command.args(["-f", "ba[audio_channels<=?2]/ba/b"]);
         }
         let output = command
             .output()
