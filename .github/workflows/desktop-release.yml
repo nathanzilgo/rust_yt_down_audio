@@ -1,0 +1,109 @@
+name: Desktop release
+
+# Uses its own tag prefix because v*.*.* tags deploy the server.
+on:
+  push:
+    tags: ["desktop-v*"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Link the C runtime in, so users don't need the Visual C++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release --features desktop
+      - run: cargo build --release --features desktop --bin yt_down_desktop
+
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          $version = $env:GITHUB_REF_NAME -replace '^desktop-v'
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Check install and uninstall
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\yt_down"
+          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\yt_down.lnk"
+          Start-Process dist\yt_down-windows-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait
+          foreach ($path in "$app\yt_down.exe", $shortcut) {
+            if (-not (Test-Path $path)) { throw "missing after install: $path" }
+          }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\yt_down.exe'
+          if ((Get-Item $key).GetValue('') -ne "$app\yt_down.exe") { throw 'App Paths entry is wrong' }
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          foreach ($path in "$app\yt_down.exe", $shortcut, $key) {
+            if (Test-Path $path) { throw "left after uninstall: $path" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/yt_down-windows-setup.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup update stable --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --release --features desktop --target aarch64-apple-darwin
+      - run: cargo build --release --features desktop --bin yt_down_desktop --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Build disk image
+        run: |
+          app=dmg/yt_down.app
+          mkdir -p "$app/Contents/MacOS" dist
+          lipo -create -output "$app/Contents/MacOS/yt_down" \
+            target/aarch64-apple-darwin/release/yt_down_desktop \
+            target/x86_64-apple-darwin/release/yt_down_desktop
+          sed "s/VERSION/${GITHUB_REF_NAME#desktop-v}/" installer/Info.plist > "$app/Contents/Info.plist"
+          # Ad-hoc signature: Apple silicon refuses to run unsigned code.
+          codesign --force --sign - "$app"
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname yt_down -srcfolder dmg -format UDZO dist/yt_down-macos.dmg
+
+      - name: Check the app inside the disk image
+        run: |
+          hdiutil attach dist/yt_down-macos.dmg -mountpoint /tmp/yt_down_dmg
+          app=/tmp/yt_down_dmg/yt_down.app
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict "$app"
+          lipo "$app/Contents/MacOS/yt_down" -verify_arch arm64 x86_64
+          open "$app"
+          sleep 5
+          pgrep -x yt_down
+          pkill -x yt_down
+          hdiutil detach /tmp/yt_down_dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/yt_down-macos.dmg
+          if-no-files-found: error
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest \
+            --title "yt_down desktop ${GITHUB_REF_NAME#desktop-v}" \
+            --notes-file installer/release-notes.md

@@ -6,6 +6,11 @@ on:
     tags: ["v*.*.*"]
   pull_request:
     branches: ["master"]
+  # Weekly rebuild + redeploy so the image picks up the newest yt-dlp; YouTube changes
+  # break old versions without warning. Scheduled runs use the default branch.
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
 
 env:
   PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
@@ -59,6 +64,7 @@ jobs:
             TAG="sha-$(echo ${{ github.sha }} | cut -c1-7)"
           fi
           echo "image_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
           echo "📦 Image tag: ${TAG}"
 
       - name: Set up Docker Buildx
@@ -72,6 +78,8 @@ jobs:
           tags: |
             ${{ env.AR_REPO }}:${{ steps.meta.outputs.image_tag }}
             ${{ env.AR_REPO }}:latest
+          build-args: |
+            YTDLP_REFRESH=${{ steps.meta.outputs.build_date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

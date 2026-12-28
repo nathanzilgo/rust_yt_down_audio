@@ -21,7 +21,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     
     println!("Downloading audio from: {}", url);
 
-    let args = downloader::build_ytdlp_args(&url, "%(title)s.%(ext)s");
+    let args = downloader::build_ytdlp_args(
+        &url,
+        "%(title)s.%(ext)s",
+        downloader::AudioFormat::Mp3 { kbps: None },
+    );
 
     match downloader::run_ytdlp(&args) {
         Ok(()) => println!("Download complete!"),

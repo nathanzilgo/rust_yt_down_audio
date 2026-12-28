@@ -19,7 +19,10 @@ FROM debian:bookworm-slim
 
 # Install runtime dependencies
 # We use python3-minimal and download yt-dlp binary directly to avoid the slow pip install process
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# YTDLP_REFRESH is set to the build date by CI; a changed value invalidates this layer so
+# the scheduled rebuild really pulls the newest yt-dlp instead of a cached copy.
+ARG YTDLP_REFRESH=manual
+RUN echo "yt-dlp refresh key: ${YTDLP_REFRESH}" && apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     python3 \
