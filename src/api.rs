@@ -134,7 +134,7 @@ fn validate_youtube_url(url: &str) -> Result<String, ApiError> {
 
 /// yt-dlp prints a wall of warnings before the real failure; keep the last
 /// `ERROR:` line so clients get one actionable sentence.
-fn condense_stderr(stderr: &[u8]) -> String {
+pub fn condense_stderr(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text
         .lines()
@@ -242,7 +242,7 @@ pub async fn download(
     let work_dir = download_dir.clone();
 
     let found = tokio::task::spawn_blocking(move || -> Result<(String, String, u64), ApiError> {
-        let args = downloader::build_ytdlp_args(&url, &output_template);
+        let args = downloader::build_ytdlp_args(&url, &output_template, downloader::AudioFormat::Mp3 { kbps: None });
         let output = std::process::Command::new("yt-dlp")
             .args(&args)
             .output()

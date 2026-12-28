@@ -14,6 +14,9 @@ web:
 	@echo "Starting local web server on http://localhost:8080"
 	cargo run --release --bin yt_down_web
 
+desktop:
+	cargo run --release --features desktop --bin yt_down_desktop
+
 build:
 	cargo build --release
 

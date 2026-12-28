@@ -7,6 +7,7 @@ Rust here is solely for learning purposes!
 ## Features
 
 - Downloads YouTube videos as MP3 audio
+- Desktop app with MP3 or WAV output and a choice of audio quality
 - Supports browser cookies for bot detection bypass
 - Docker support for easy reproducibility
 - Cross-platform (Windows, Linux, macOS)
@@ -42,6 +43,14 @@ cargo build --release
 
 The binary will be at `target/release/yt_down`.
 
+The desktop app is behind a feature flag so server builds don't compile the GUI:
+
+```bash
+cargo build --release --features desktop --bin yt_down_desktop
+```
+
+The binary will be at `target/release/yt_down_desktop`.
+
 ### Docker
 
 ```bash
@@ -57,6 +66,19 @@ docker build -t yt_down .
 ./yt_down
 # Then paste a YouTube URL when prompted
 ```
+
+### Desktop
+
+Run `yt_down_desktop`, paste a link, then pick the format, quality and folder.
+
+| Format | Quality |
+| --- | --- |
+| MP3 | 128, 192, 256 or 320 kbps |
+| WAV | 16 or 24-bit, 44.1 or 48 kHz |
+
+yt-dlp, ffmpeg and deno must be on PATH. On Windows it reads cookies from Firefox unless
+there is a `cookies.txt` in the folder it is started from. YouTube audio is already
+compressed, so WAV and high bitrates avoid further loss but don't add detail.
 
 ### Docker
 

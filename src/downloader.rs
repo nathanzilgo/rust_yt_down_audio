@@ -59,16 +59,43 @@ pub fn challenge_solver_args() -> Vec<String> {
     vec!["--remote-components".to_string(), "ejs:github".to_string()]
 }
 
-/// Build the yt-dlp argument list for downloading audio as MP3.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AudioFormat {
+    /// `kbps: None` keeps yt-dlp's default variable bitrate.
+    Mp3 { kbps: Option<u32> },
+    Wav { bits: u32, sample_rate: u32 },
+}
+
+impl AudioFormat {
+    fn args(self) -> Vec<String> {
+        match self {
+            Self::Mp3 { kbps } => {
+                let mut args = vec!["--audio-format".to_string(), "mp3".to_string()];
+                if let Some(kbps) = kbps {
+                    args.extend(["--audio-quality".to_string(), format!("{}K", kbps)]);
+                }
+                args
+            }
+            // yt-dlp has no WAV quality option, so ffmpeg gets the settings directly.
+            Self::Wav { bits, sample_rate } => vec![
+                "--audio-format".to_string(), "wav".to_string(),
+                "--postprocessor-args".to_string(),
+                format!("ExtractAudio:-ar {} -c:a pcm_s{}le", sample_rate, bits),
+            ],
+        }
+    }
+}
+
+/// Build the yt-dlp argument list for downloading audio in the given format.
 /// `output_template` controls where the file is saved (e.g. "%(title)s.%(ext)s").
-pub fn build_ytdlp_args(url: &str, output_template: &str) -> Vec<String> {
+pub fn build_ytdlp_args(url: &str, output_template: &str, format: AudioFormat) -> Vec<String> {
     let mut args = vec![
         "-x".to_string(),
-        "--audio-format".to_string(), "mp3".to_string(),
         "--extractor-args".to_string(), "youtube:player_client=default".to_string(),
         "-o".to_string(), output_template.to_string(),
     ];
 
+    args.extend(format.args());
 
     args.extend(challenge_solver_args());
 
@@ -105,5 +132,32 @@ pub fn run_ytdlp(args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("Download failed with exit code: {:?}", status.code()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mp3_bitrate_is_optional() {
+        assert_eq!(AudioFormat::Mp3 { kbps: None }.args(), ["--audio-format", "mp3"]);
+        assert_eq!(
+            AudioFormat::Mp3 { kbps: Some(320) }.args(),
+            ["--audio-format", "mp3", "--audio-quality", "320K"]
+        );
+    }
+
+    #[test]
+    fn wav_passes_resolution_to_ffmpeg() {
+        assert_eq!(
+            AudioFormat::Wav { bits: 24, sample_rate: 48000 }.args(),
+            [
+                "--audio-format",
+                "wav",
+                "--postprocessor-args",
+                "ExtractAudio:-ar 48000 -c:a pcm_s24le"
+            ]
+        );
     }
 }
