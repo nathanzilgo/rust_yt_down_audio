@@ -15,14 +15,15 @@ SA_NAME="github-actions-deployer"
 SA_DISPLAY="GitHub Actions Deployer"
 REGION="us-central1"
 AR_REPO_NAME="yt-down"
+RUNTIME_SA_NAME="yt-down-sa"  # Account the Cloud Run service runs as
 
 # ── Auto-detect project ───────────────────────────────────────
-PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+PROJECT_ID=$(gcloud config get-value project 2>/dev/null | tr -d '\r')
 if [ -z "$PROJECT_ID" ]; then
     echo "❌ No GCP project configured. Run: gcloud config set project YOUR_PROJECT_ID"
     exit 1
 fi
-PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' | tr -d '\r')
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 echo ""
@@ -94,6 +95,14 @@ gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
     --project="$PROJECT_ID" \
     --quiet --no-user-output-enabled 2>/dev/null
 echo "   ✅ Granted: roles/iam.serviceAccountUser (self)"
+
+# Deploying also needs permission to act as the account the service runs as
+gcloud iam service-accounts add-iam-policy-binding "${RUNTIME_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/iam.serviceAccountUser" \
+    --project="$PROJECT_ID" \
+    --quiet --no-user-output-enabled 2>/dev/null
+echo "   ✅ Granted: roles/iam.serviceAccountUser (${RUNTIME_SA_NAME})"
 
 # ── Step 5: Create Workload Identity Pool ────────────────────
 echo ""
