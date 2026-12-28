@@ -117,7 +117,7 @@ jobs:
             --min-instances=0
             --max-instances=5
             --allow-unauthenticated
-            --update-secrets=/secrets/cookies.txt=youtube-cookies:latest
+            --update-secrets=/secrets/cookies.txt=youtube-cookies:latest,API_KEY=yt-down-api-key:latest
 
       - name: Show deployment URL
         run: |

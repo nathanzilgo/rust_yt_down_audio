@@ -29,7 +29,7 @@ steps:
       - '--concurrency=10'
       - '--min-instances=0'
       - '--max-instances=5'
-      - '--update-secrets=/secrets/cookies.txt=youtube-cookies:latest'
+      - '--update-secrets=/secrets/cookies.txt=youtube-cookies:latest,API_KEY=yt-down-api-key:latest'
 
 substitutions:
   _REGION: us-central1

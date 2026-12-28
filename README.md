@@ -136,18 +136,26 @@ Cookies contain authentication credentials and should **never be committed to gi
      --role=roles/secretmanager.secretAccessor
    ```
 
-### API Key Setup (currently disabled)
+### API Key Setup
 
-The deploy configs do **not** mount an `API_KEY`, so `/api/v1` is open. To turn the key
-back on, create the secret and mount it:
+The deploy configs mount the `yt-down-api-key` secret as `API_KEY`, so it must exist before
+the first deploy. Create it and let the service account read it:
 
 ```bash
 printf '%s' "$(openssl rand -hex 32)" | gcloud secrets create yt-down-api-key --data-file=-
+gcloud secrets add-iam-policy-binding yt-down-api-key \
+  --member=serviceAccount:yt-down-sa@$PROJECT_ID.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
 ```
 
-Then append `,API_KEY=yt-down-api-key:latest` to `--update-secrets` in `cloudbuild.yaml` and
-`deploy.yml`. For Kubernetes, add an `API_KEY` env entry to `k8s/deployment.yaml` that reads
-the `api-key` field of a `yt-down-api-key` secret.
+To read the key later:
+
+```bash
+gcloud secrets versions access latest --secret=yt-down-api-key
+```
+
+The Kubernetes manifests don't set it. Add an `API_KEY` env entry to `k8s/deployment.yaml`
+that reads the `api-key` field of a `yt-down-api-key` secret.
 
 ### Deploy via Cloud Build
 
@@ -174,8 +182,8 @@ clients such as a native iOS app.
 
 ### Authentication
 
-**Currently disabled in deployments.** When the `API_KEY` environment variable is set on the
-server, every `/api/v1` request must present it as either header:
+When the `API_KEY` environment variable is set on the server, as it is on Cloud Run, every
+`/api/v1` request must present it as either header:
 
 ```
 X-API-Key: <key>
@@ -183,8 +191,7 @@ Authorization: Bearer <key>
 ```
 
 Requests without a valid key get `401`. If `API_KEY` is unset the API is open and the
-server logs a warning at startup. That is how the deployed service runs for now, so
-`/api/v1/download` is public and, unlike the web UI route, not rate limited.
+server logs a warning at startup.
 
 ### Endpoints
 
